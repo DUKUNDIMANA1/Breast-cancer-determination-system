@@ -540,96 +540,156 @@ def forgot_password():
         
         # Try to send email
         try:
-            import smtplib
+            import smtplib, ssl as _ssl
             from email.mime.multipart import MIMEMultipart
             from email.mime.text import MIMEText
-            
-            # Get email settings (you can configure these in admin_email_settings)
-            smtp_server = os.environ.get('EMAIL_SERVER', 'smtp.gmail.com')
-            smtp_port = int(os.environ.get('EMAIL_PORT', '587'))
-            smtp_user = os.environ.get('EMAIL_USERNAME', '')
-            smtp_password = os.environ.get('EMAIL_PASSWORD', '')
-            
-            # Debug logging
-            print(f"[DEBUG] SMTP Server: {smtp_server}")
-            print(f"[DEBUG] SMTP Port: {smtp_port}")
-            print(f"[DEBUG] SMTP User: {smtp_user}")
-            print(f"[DEBUG] SMTP Password Configured: {'Yes' if smtp_password else 'No'}")
-            
-            if smtp_user and smtp_password:
-                print(f"[DEBUG] Attempting to send email to {u.get('email', identifier)}")
-                # Create email message
-                msg = MIMEMultipart()
-                msg['From'] = smtp_user
-                msg['To'] = u.get('email', identifier)
-                msg['Subject'] = 'Password Reset - BreastCare AI'
-                
-                body = f"""
-Hello {u.get('full_name', 'User')},
 
-You requested a password reset for your BreastCare AI account.
+            # Load email settings — DB config (admin panel) takes priority, env vars are fallback.
+            # We read the raw DB doc directly so we always get the stored password too.
+            email_settings = {}
+            try:
+                db_doc = col('system_settings').find_one({'key': 'email_config'})
+                if db_doc:
+                    email_settings = db_doc.get('value', {})
+            except Exception:
+                pass
 
-Click the link below to reset your password:
-{reset_url}
+            smtp_server   = email_settings.get('server')   or os.environ.get('EMAIL_SERVER',    'smtp.gmail.com')
+            smtp_port     = int(email_settings.get('port') or os.environ.get('EMAIL_PORT',       '587'))
+            smtp_user     = email_settings.get('username') or os.environ.get('EMAIL_USERNAME',   '')
+            smtp_password = email_settings.get('password') or os.environ.get('EMAIL_PASSWORD',   '')
+            from_name     = email_settings.get('from_name') or os.environ.get('EMAIL_FROM_NAME', 'BreastCare AI')
 
-This link will expire in 1 hour for security reasons.
+            recipient = u.get('email', '')
+            user_name = u.get('full_name', 'User')
 
-If you didn't request this password reset, please ignore this email.
+            if smtp_user and smtp_password and recipient:
+                from_addr = f"{from_name} <{smtp_user}>"
 
-Best regards,
-BreastCare AI Team
-                """
-                
-                msg.attach(MIMEText(body, 'plain'))
-                
-                # Send email
-                try:
-                    print(f"[DEBUG] Starting email send process...")
-                    if smtp_port == 465:
-                        print(f"[DEBUG] Using SSL connection on port {smtp_port}")
-                        import ssl
-                        context = ssl.create_default_context()
-                        with smtplib.SMTP_SSL(smtp_server, smtp_port, context=context) as server:
-                            print(f"[DEBUG] Connected to SMTP server via SSL")
-                            server.login(smtp_user, smtp_password)
-                            print(f"[DEBUG] SMTP login successful")
-                            server.sendmail(smtp_user, u.get('email', identifier), msg.as_string())
-                            print(f"[DEBUG] Email sent successfully via SSL")
-                    else:
-                        print(f"[DEBUG] Using STARTTLS connection on port {smtp_port}")
-                        with smtplib.SMTP(smtp_server, smtp_port) as server:
-                            server.ehlo()
-                            print(f"[DEBUG] EHLO sent")
-                            server.starttls()
-                            print(f"[DEBUG] STARTTLS initiated")
-                            server.login(smtp_user, smtp_password)
-                            print(f"[DEBUG] SMTP login successful")
-                            server.sendmail(smtp_user, u.get('email', identifier), msg.as_string())
-                            print(f"[DEBUG] Email sent successfully via STARTTLS")
-                    
-                    flash('Password reset link sent to your email. Check your inbox.', 'success')
-                    print(f"[DEBUG] Success message flashed to user")
-                    return render_template('forgot_password.html')
-                except Exception as e:
-                    print(f"[DEBUG] Email sending failed: {str(e)}")
-                    print(f"[DEBUG] Error type: {type(e).__name__}")
-                    raise
+                # Plain-text body
+                plain_body = (
+                    f"Hello {user_name},\n\n"
+                    f"You requested a password reset for your BreastCare AI account.\n\n"
+                    f"Click the link below to reset your password:\n"
+                    f"{reset_url}\n\n"
+                    f"This link expires in 1 hour. If you did not request a password reset, "
+                    f"you can safely ignore this email.\n\n"
+                    f"Best regards,\n{from_name}"
+                )
+
+                # HTML body
+                html_body = f"""
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:0;background:#f4f8f6;font-family:Arial,Helvetica,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f4f8f6;padding:40px 0;">
+    <tr><td align="center">
+      <table width="520" cellpadding="0" cellspacing="0"
+             style="background:#ffffff;border-radius:12px;overflow:hidden;
+                    box-shadow:0 2px 12px rgba(0,0,0,0.08);">
+        <!-- Header -->
+        <tr>
+          <td style="background:linear-gradient(135deg,#007a4c,#009e62);padding:32px 40px;text-align:center;">
+            <div style="font-size:28px;margin-bottom:4px;">&#128274;</div>
+            <h1 style="margin:0;color:#ffffff;font-size:22px;font-weight:700;letter-spacing:0.3px;">
+              Password Reset
+            </h1>
+            <p style="margin:6px 0 0;color:rgba(255,255,255,0.85);font-size:14px;">BreastCare AI</p>
+          </td>
+        </tr>
+        <!-- Body -->
+        <tr>
+          <td style="padding:36px 40px;">
+            <p style="margin:0 0 16px;font-size:15px;color:#374151;">
+              Hello <strong>{user_name}</strong>,
+            </p>
+            <p style="margin:0 0 20px;font-size:15px;color:#374151;line-height:1.6;">
+              We received a request to reset the password for your
+              <strong>BreastCare AI</strong> account.
+              Click the button below to choose a new password.
+            </p>
+            <!-- CTA Button -->
+            <table width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td align="center" style="padding:8px 0 28px;">
+                  <a href="{reset_url}"
+                     style="display:inline-block;background:linear-gradient(135deg,#007a4c,#009e62);
+                            color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;
+                            padding:14px 36px;border-radius:8px;letter-spacing:0.3px;">
+                    &#128273;&nbsp; Reset My Password
+                  </a>
+                </td>
+              </tr>
+            </table>
+            <p style="margin:0 0 8px;font-size:13px;color:#6b7280;">
+              If the button above doesn&rsquo;t work, copy and paste this link into your browser:
+            </p>
+            <p style="margin:0 0 24px;font-size:12px;word-break:break-all;">
+              <a href="{reset_url}" style="color:#007a4c;">{reset_url}</a>
+            </p>
+            <hr style="border:none;border-top:1px solid #e5e7eb;margin:0 0 20px;">
+            <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
+              This link expires in <strong>1 hour</strong>.<br>
+              If you did not request a password reset, you can safely ignore this email
+              &mdash; your password will not change.
+            </p>
+          </td>
+        </tr>
+        <!-- Footer -->
+        <tr>
+          <td style="background:#f9fafb;padding:20px 40px;text-align:center;
+                     border-top:1px solid #e5e7eb;">
+            <p style="margin:0;font-size:12px;color:#9ca3af;">
+              &copy; {from_name} &mdash; Secure Medical Platform
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+
+                msg = MIMEMultipart('alternative')
+                msg['From']    = from_addr
+                msg['To']      = recipient
+                msg['Subject'] = f'Password Reset — {from_name}'
+                msg.attach(MIMEText(plain_body, 'plain'))
+                msg.attach(MIMEText(html_body,  'html'))
+
+                if smtp_port == 465:
+                    ctx = _ssl.create_default_context()
+                    with smtplib.SMTP_SSL(smtp_server, smtp_port, context=ctx) as server:
+                        server.login(smtp_user, smtp_password)
+                        server.sendmail(smtp_user, recipient, msg.as_string())
+                else:
+                    with smtplib.SMTP(smtp_server, smtp_port) as server:
+                        server.ehlo()
+                        server.starttls()
+                        server.login(smtp_user, smtp_password)
+                        server.sendmail(smtp_user, recipient, msg.as_string())
+
+                print(f"[BreastCare AI] Password reset email sent to {recipient}")
+                flash('A password reset link has been sent to your email address. '
+                      'Please check your inbox (and spam folder).', 'success')
+                return render_template('forgot_password.html')
             else:
-                # Email not configured - show reset link directly
-                return render_template('forgot_password.html', 
-                                 show_link=True, 
-                                 reset_url=reset_url,
-                                 user_name=u.get('full_name', 'User'),
-                                 user_email=u.get('email', identifier))
-                
+                # Email not configured — show reset link directly on the page
+                return render_template('forgot_password.html',
+                                       show_link=True,
+                                       reset_url=reset_url,
+                                       user_name=u.get('full_name', 'User'),
+                                       user_email=u.get('email', identifier))
+
         except Exception as e:
             print(f"[BreastCare AI] Failed to send reset email: {e}")
-            # Show reset link directly if email fails
-            return render_template('forgot_password.html', 
-                             show_link=True, 
-                             reset_url=reset_url,
-                             user_name=u.get('full_name', 'User'),
-                             user_email=u.get('email', identifier))
+            # Fallback: show reset link directly so the user is never stuck
+            return render_template('forgot_password.html',
+                                   show_link=True,
+                                   reset_url=reset_url,
+                                   user_name=u.get('full_name', 'User'),
+                                   user_email=u.get('email', identifier))
 
     return render_template('forgot_password.html')
 
